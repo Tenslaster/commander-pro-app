@@ -71,6 +71,7 @@ import {
   fingerprintStats,
 } from './smartPoll';
 import { RadioPanel } from './RadioPanel';
+import { applySecurityV2Page, securityV2Device } from './securityV2';
 import { AppNavigation, NAV_HEIGHT as BOTTOM_NAV_HEIGHT } from './AppNavigation';
 import { fetchMountListenerCount, mergeStreamSnapshot, normalizeStreamSnapshot } from './radioStreams';
 import { tokenDedupeId, formatRoomMinutes, applyUsersListFilter } from './perfUtils';
@@ -2228,6 +2229,9 @@ function AppInner() {
   const [securityBusy, setSecurityBusy] = useState(false);
   const [secV2Data, setSecV2Data] = useState(null);
   const [secV2Loading, setSecV2Loading] = useState(false);
+  const [secV2DisplayCount, setSecV2DisplayCount] = useState(40);
+  const secV2RequestRef = useRef(null);
+  const secV2DataRef = useRef(null);
   const [secV2Query, setSecV2Query] = useState('');
   const [secV2Filter, setSecV2Filter] = useState('all');
   const [secV2Station, setSecV2Station] = useState('RADIO1');
@@ -3112,7 +3116,11 @@ function AppInner() {
     setStatsError(null);
     setStatsPeriod('day');
     setStatsStation('RADIO1');
+    secV2RequestRef.current?.abort();
+    secV2RequestRef.current = null;
+    secV2DataRef.current = null;
     setSecV2Data(null);
+    setSecV2Loading(false);
     setSecV2Query('');
     setSecV2Filter('all');
     setSecV2Station('RADIO1');
@@ -4269,29 +4277,49 @@ function AppInner() {
   );
 
   const fetchSecurityV2 = useCallback(
-    async ({ silent = true, station } = {}) => {
+    async ({ silent = true, offset = 0 } = {}) => {
       const token = authTokenRef.current;
       if (!token || userRoleRef.current !== 'OWNER') return;
-      const st = station || secV2Station || 'RADIO1';
-      if (!silent && mountedRef.current) setSecV2Loading(true);
+      const station = secV2Station;
+      if (silent && secV2RequestRef.current) return;
+      secV2RequestRef.current?.abort();
+      const controller = new AbortController();
+      secV2RequestRef.current = controller;
+      if (!silent) setSecV2Loading(true);
+
+      const current = () => mountedRef.current && authTokenRef.current === token &&
+        secV2RequestRef.current === controller && !controller.signal.aborted;
       try {
-        const data = await apiFetch(
-          `/security_v2?station=${encodeURIComponent(st)}`,
-          { token, timeoutMs: 20000 }
-        );
-        if (mountedRef.current && data && typeof data === 'object') {
-          setSecV2Data(data);
+        const query = `station=${encodeURIComponent(station)}&q=${encodeURIComponent(secV2Query)}&filter=${encodeURIComponent(secV2Filter)}&offset=${offset}&limit=60`;
+        let data = await apiFetch(`/security_v2?${query}`, {
+          token, signal: controller.signal, timeoutMs: 20000,
+        });
+        if (!current() || !data || typeof data !== 'object') return;
+        let next = applySecurityV2Page(secV2DataRef.current, data, offset);
+        if (!next) {
+          data = await apiFetch(`/security_v2?${query.replace(`offset=${offset}`, 'offset=0')}`, {
+            token, signal: controller.signal, timeoutMs: 20000,
+          });
+          if (!current() || !data || typeof data !== 'object') return;
+          next = data;
         }
+        // Keep the loaded page window when the backing snapshot is unchanged.
+        if (silent && data.pagination && secV2DataRef.current?.updated === data.updated &&
+            secV2DataRef.current?.pagination?.offset > 0) return;
+        secV2DataRef.current = next;
+        setSecV2Data(next);
       } catch (error) {
+        if (!current()) return;
         if (error.code === 'UNAUTHORIZED') handleAuthFailure('api');
-        else if (!silent && mountedRef.current) {
-          showBanner(error.message || t('err.server'), 'warn');
-        }
+        else if (!silent) showBanner(error.message || t('err.server'), 'warn');
       } finally {
-        if (mountedRef.current) setSecV2Loading(false);
+        if (secV2RequestRef.current === controller) {
+          secV2RequestRef.current = null;
+          if (mountedRef.current) setSecV2Loading(false);
+        }
       }
     },
-    [handleAuthFailure, showBanner, t, secV2Station]
+    [handleAuthFailure, showBanner, t, secV2Station, secV2Query, secV2Filter]
   );
 
   const kickSecuritySession = useCallback(
@@ -8386,13 +8414,20 @@ function AppInner() {
 
   useEffect(() => {
     if (!isUnlocked || !canSecurityV2Tab || mainTab !== 'securityV2') return undefined;
-    fetchSecurityV2({ silent: true });
+    secV2RequestRef.current?.abort();
+    secV2RequestRef.current = null;
+    setSecV2DisplayCount(40);
+    fetchSecurityV2({ silent: !!secV2DataRef.current && !secV2DataRef.current.pagination });
     const id = setInterval(() => {
       if (appStateRef.current !== 'active') return;
       fetchSecurityV2({ silent: true });
     }, 12000);
-    return () => clearInterval(id);
-  }, [isUnlocked, canSecurityV2Tab, mainTab, fetchSecurityV2, secV2Station]);
+    return () => {
+      clearInterval(id);
+      secV2RequestRef.current?.abort();
+      secV2RequestRef.current = null;
+    };
+  }, [isUnlocked, canSecurityV2Tab, mainTab, fetchSecurityV2]);
 
   const renderSectionHeader = useCallback(({ section }) => {
     if (!section?.title) return null;
@@ -8617,7 +8652,7 @@ function AppInner() {
       if (canManageExtraCmds) fetchBmProcessIds();
     } },
     canSecurityTab && { id: 'security', label: t('nav.security'), icon: 'lock-closed-outline', load: () => fetchSecurity({ silent: false }) },
-    canSecurityV2Tab && { id: 'securityV2', label: t('nav.securityV2'), icon: 'finger-print-outline', load: () => fetchSecurityV2({ silent: false }) },
+    canSecurityV2Tab && { id: 'securityV2', label: t('nav.securityV2'), icon: 'finger-print-outline' },
   ].filter(Boolean).map((entry) => ({
     ...entry,
     onPress: () => {
@@ -8701,6 +8736,7 @@ function AppInner() {
                 stationsMap={streamsMap}
                 stationId={effectiveListenStation}
                 stations={listenAllowedStations}
+                colors={ROLE_COLORS}
                 playing={listenPlaying}
                 loading={listenLoading}
                 refreshing={streamsRefreshing}
@@ -11273,8 +11309,11 @@ function AppInner() {
                     active={secV2Station === st}
                     color={ROLE_COLORS[st] || '#f97316'}
                     onPress={() => {
+                      if (st === secV2Station) return;
+                      secV2DataRef.current = null;
+                      setSecV2Data(null);
+                      setSecV2Expanded({});
                       setSecV2Station(st);
-                      fetchSecurityV2({ silent: false, station: st });
                     }}
                   />
                 ))}
@@ -11316,6 +11355,7 @@ function AppInner() {
                 ['lte', t('securityV2.lte'), '#38bdf8'],
                 ['wifi', t('securityV2.wifi'), '#34d399'],
                 ['doubles', t('securityV2.doubles'), '#e879f9'],
+                ['pending', t('securityV2.pending'), '#fbbf24'],
               ].map(([id, label, color]) => (
                 <Chip
                   key={id}
@@ -11391,12 +11431,40 @@ function AppInner() {
                   <Text style={styles.emptyText}>{t('securityV2.loading')}</Text>
                 </View>
               ) : null}
+              {secV2Data?.updated ? (
+                <Text style={styles.secCardMeta}>{t('securityV2.updated')} {secV2Data.updated}</Text>
+              ) : null}
               {(() => {
                 const q = (secV2Query || '').trim().toLowerCase();
+                if (secV2Filter === 'pending') {
+                  const pending = Array.isArray(secV2Data?.pending_matches) ? secV2Data.pending_matches : null;
+                  if (!pending?.length) return (
+                    <Text style={styles.secEmpty}>
+                      {secV2Loading ? t('securityV2.loading') : pending ? t('securityV2.empty') : t('securityV2.pendingUnavailable')}
+                    </Text>
+                  );
+                  const visible = pending.filter((group) => !q ||
+                    [...(group.ips || []), ...(group.people || []).map((person) => person.username)]
+                      .some((value) => String(value || '').toLowerCase().includes(q)));
+                  return visible.slice(0, secV2DisplayCount).map((group) => (
+                    <View style={styles.secCard} key={group.id}>
+                      <Text style={styles.secCardTitle}>{t('securityV2.pendingGroup')}</Text>
+                      <Text style={styles.secCardMeta}>
+                        {t('securityV2.candidateUsers')} {(group.people || []).map((person) => person.username).join(' · ')}
+                      </Text>
+                      <Text style={styles.secIp} selectable>{(group.ips || []).join(' · ')}</Text>
+                      {(group.verified_pairs || []).map((pair) => (
+                        <Text style={styles.secCardMeta} key={`${pair.user_id}-${pair.ip}`}>
+                          {t('securityV2.verified')} · {pair.username} · {pair.ip}
+                        </Text>
+                      ))}
+                    </View>
+                  ));
+                }
                 const seenNames = new Set();
                 let list = (Array.isArray(secV2Data?.people) ? secV2Data.people : []).filter(
                   (p) => {
-                    const k = String(p.name || '').trim().toLowerCase();
+                    const k = String(p.id || p.name || '').trim().toLowerCase();
                     if (!k || seenNames.has(k)) return false;
                     seenNames.add(k);
                     return true;
@@ -11443,12 +11511,12 @@ function AppInner() {
                 }
                 if (q) {
                   list = list.filter((p) => {
-                    const blob = `${p.name || ''} ${p.id || ''} ${p.ipv4 || ''} ${p.current_ip || ''} ${p.isp || ''} ${p.country || ''} ${p.kind || ''} ${p.where || ''}`.toLowerCase();
+                    const blob = `${p.name || ''} ${p.id || ''} ${p.ipv4 || ''} ${p.current_ip || ''} ${p.isp || ''} ${p.country || ''} ${p.kind || ''} ${p.where || ''} ${p.os || ''} ${p.device || ''} ${p.model || ''} ${p.player || ''}`.toLowerCase();
                     if (blob.includes(q)) return true;
                     return (p.ips || []).some(
                       (r) =>
-                        String(r.ip || '').toLowerCase().includes(q) ||
-                        String(r.isp || '').toLowerCase().includes(q)
+                        [r.ip, r.isp, r.org, r.asn, r.country, r.os, r.device, r.model, r.player]
+                          .some((field) => String(field || '').toLowerCase().includes(q))
                     );
                   });
                 }
@@ -11465,9 +11533,10 @@ function AppInner() {
                 if (!list.length && !secV2Loading) {
                   return <Text style={styles.secEmpty}>{t('securityV2.empty')}</Text>;
                 }
-                return list.map((p) => {
+                return list.slice(0, secV2DisplayCount).map((p) => {
                   const kc = kindColor(p.kind);
-                  const exp = !!secV2Expanded[p.name];
+                  const personKey = p.id || p.name;
+                  const exp = !!secV2Expanded[personKey];
                   return (
                     <TouchableOpacity
                       key={`v2-${p.name}-${p.id}`}
@@ -11476,7 +11545,7 @@ function AppInner() {
                       onPress={() =>
                         setSecV2Expanded((prev) => ({
                           ...prev,
-                          [p.name]: !prev[p.name],
+                          [personKey]: !prev[personKey],
                         }))
                       }
                     >
@@ -11487,7 +11556,8 @@ function AppInner() {
                             {p.live ? ` · ${t('securityV2.live')}` : ''}
                           </Text>
                           <Text style={styles.secCardMeta} numberOfLines={1}>
-                            {p.id ? `${p.id.slice(0, 12)}…` : ''}
+                            {[p.id ? `${String(p.id).slice(0, 12)}…` : '',
+                              t(p.match_status === 'verified' ? 'securityV2.verified' : 'securityV2.unverified')].filter(Boolean).join(' · ')}
                           </Text>
                         </View>
                         <View style={[styles.secRiskPill, { borderColor: kc }]}>
@@ -11497,9 +11567,9 @@ function AppInner() {
                         </View>
                       </View>
                       <Text style={styles.secIp} selectable>
-                        {t('securityV2.current')}  {p.current_ip || p.ipv4 || '—'}
+                        {p.current_ip ? t('securityV2.current') : t('securityV2.latest')}  {p.current_ip || p.latest_ip || p.ipv4 || '—'}
                       </Text>
-                      {p.latest_ip && p.latest_ip !== p.current_ip ? (
+                      {p.current_ip && p.latest_ip && p.latest_ip !== p.current_ip ? (
                         <Text style={styles.secCardMeta} selectable>
                           {t('securityV2.latest')}  {p.latest_ip}
                         </Text>
@@ -11507,6 +11577,8 @@ function AppInner() {
                       <Text style={styles.secGeo} numberOfLines={2}>
                         {t('securityV2.where')}  {p.where || '—'}
                       </Text>
+                      <Text style={styles.secCardMeta} numberOfLines={2}>{securityV2Device(p, t)}</Text>
+                      {p.last_seen ? <Text style={styles.secCardMeta}>{t('securityV2.lastSeen')} {p.last_seen}</Text> : null}
                       {p.double_level ? (
                         <Text style={[styles.secCardMeta, { color: '#e879f9' }]} numberOfLines={3}>
                           {p.double_level === 'ip'
@@ -11515,7 +11587,7 @@ function AppInner() {
                           {p.double_key || ''}
                           {' · '}
                           {(p.double_level === 'ip'
-                            ? p.same_ip
+                            ? p.same_ip || []
                             : p.same_net || []
                           ).join(', ')}
                         </Text>
@@ -11538,6 +11610,10 @@ function AppInner() {
                                 {[r.country, r.isp].filter(Boolean).join(' · ') || '—'}
                                 {`  vpn ${r.vpn ?? 0} vps ${r.vps ?? 0} lte ${r.lte ?? 0} wifi ${r.wifi ?? 0}`}
                               </Text>
+                              <Text style={styles.secCardMeta}>{securityV2Device(r, t)}</Text>
+                              {[r.asn, r.org, r.last_seen].some(Boolean) ? (
+                                <Text style={styles.secCardMeta}>{[r.asn, r.org, r.last_seen].filter(Boolean).join(' · ')}</Text>
+                              ) : null}
                             </View>
                           ))}
                         </View>
@@ -11553,13 +11629,13 @@ function AppInner() {
               {(() => {
                 const q = (secV2Query || '').trim().toLowerCase();
                 let um = Array.isArray(secV2Data?.unmatched) ? secV2Data.unmatched : [];
-                if (secV2Filter === 'doubles') return null;
+                if (secV2Filter === 'doubles' || secV2Filter === 'pending') return null;
                 if (secV2Filter !== 'all') {
                   um = um.filter((u) => String(u.kind || '') === secV2Filter);
                 }
                 if (q) {
                   um = um.filter((u) =>
-                    `${u.ip || ''} ${u.isp || ''} ${u.country || ''} ${u.kind || ''}`
+                    `${u.ip || ''} ${u.isp || ''} ${u.country || ''} ${u.kind || ''} ${u.os || ''} ${u.device || ''} ${u.model || ''} ${u.player || ''} ${u.asn || ''} ${u.org || ''}`
                       .toLowerCase()
                       .includes(q)
                   );
@@ -11568,20 +11644,39 @@ function AppInner() {
                 return (
                 <>
                   <Text style={styles.secSection}>{t('securityV2.unmatched')}</Text>
-                  {um.slice(0, 40).map((u, i) => (
+                  {um.slice(0, secV2DisplayCount).map((u, i) => (
                     <View key={`um-${u.ip}-${i}`} style={styles.secCard}>
                       <Text style={styles.secIp} selectable>
                         {u.ip || '—'}
                         {u.kind ? `  ·  ${String(u.kind).toUpperCase()} ${u.score || 0}` : ''}
                       </Text>
                       <Text style={styles.secGeo} numberOfLines={2}>
-                        {[u.country, u.isp].filter(Boolean).join(' · ') || '—'}
+                        {[u.country, u.isp, u.asn].filter(Boolean).join(' · ') || '—'}
                       </Text>
+                      <Text style={styles.secCardMeta}>{securityV2Device(u, t)}</Text>
+                      {u.last_seen ? <Text style={styles.secCardMeta}>{t('securityV2.lastSeen')} {u.last_seen}</Text> : null}
                     </View>
                   ))}
                 </>
                 );
               })()}
+              {Math.max(
+                secV2Data?.people?.length || 0, secV2Data?.unmatched?.length || 0,
+                secV2Data?.pending_matches?.length || 0, secV2Data?.double_groups?.length || 0
+              ) > secV2DisplayCount || secV2Data?.pagination?.next_offset != null ? (
+                <TouchableOpacity
+                  style={styles.ownerBarBtn}
+                  accessibilityRole="button"
+                  disabled={secV2Loading}
+                  onPress={() => {
+                    const offset = secV2Data?.pagination?.next_offset;
+                    setSecV2DisplayCount((count) => count + 60);
+                    if (offset != null) fetchSecurityV2({ silent: false, offset });
+                  }}
+                >
+                  <Text style={styles.secCardMeta}>{t('securityV2.loadMore')}</Text>
+                </TouchableOpacity>
+              ) : null}
             </ScrollView>
           </View>
         ) : null}

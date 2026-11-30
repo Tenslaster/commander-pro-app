@@ -1,6 +1,6 @@
 {
   "name": "iphone-batch-manager",
-  "version": "1.5.15",
+  "version": "1.5.16",
   "main": "index.js",
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",
