@@ -66,11 +66,13 @@ import {
   createAdaptiveBudget,
   startSmartLoop,
   fingerprintProcesses,
-  fingerprintStreams,
   fingerprintLogs,
   fingerprintNotify,
   fingerprintStats,
 } from './smartPoll';
+import { RadioPanel } from './RadioPanel';
+import { AppNavigation, NAV_HEIGHT as BOTTOM_NAV_HEIGHT } from './AppNavigation';
+import { fetchMountListenerCount, mergeStreamSnapshot, normalizeStreamSnapshot } from './radioStreams';
 import { tokenDedupeId, formatRoomMinutes, applyUsersListFilter } from './perfUtils';
 import {
   APP_VERSION,
@@ -435,9 +437,9 @@ const POLL_CHAT_MS = 3200;
 const POLL_CHAT_MAX_MS = 12000;
 const POLL_CHAT_LIST_MS = 6000;
 const POLL_CHAT_LIST_IDLE_MS = 28000;
-const POLL_STREAMS_FAST_MS = 4500; // playing
-const POLL_STREAMS_IDLE_MS = 12000;
-const POLL_STREAMS_MAX_MS = 40000;
+const POLL_STREAMS_FAST_MS = 4500;
+const POLL_STREAMS_IDLE_MS = 8000;
+const POLL_STREAMS_MAX_MS = 14000;
 const POLL_STATS_MS = 14000;
 const POLL_STATS_MAX_MS = 55000;
 const COMMAND_REFRESH_MS = 1000;
@@ -817,9 +819,6 @@ const formatNotifyDisplay = (item) => {
       : null,
   };
 };
-
-/** Bottom tab bar height (approx) — chat composer must sit above it */
-const BOTTOM_NAV_HEIGHT = 58;
 
 const formatNotifyWhen = (ts) => {
   if (!ts) return '—';
@@ -1563,11 +1562,13 @@ const LockScreen = ({
   t,
 }) => {
   const insets = useSafeAreaInsets();
+  const passwordRef = useRef(null);
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const tr = typeof t === 'function' ? t : (k) => k;
   return (
     <LinearGradient
-      colors={['#020617', '#000000', '#0b1220']}
-      style={[styles.lockScreen, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}
+      colors={['#14253a', '#0b1220', '#0b1220']}
+      style={styles.lockScreen}
     >
       <StatusBar
         barStyle="light-content"
@@ -1575,117 +1576,140 @@ const LockScreen = ({
         translucent={IS_ANDROID}
       />
 
-      <View style={[styles.langToggleWrap, { top: insets.top + 12 }]} pointerEvents="box-none">
-        <Text style={styles.langToggleLabel}>{tr('login.lang')}</Text>
-        <View style={styles.langToggleRow}>
-          <TouchableOpacity
-            style={[styles.langChip, lang === 'fr' && styles.langChipActive]}
-            onPress={() => onChangeLang?.('fr')}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityState={{ selected: lang === 'fr' }}
-            accessibilityLabel={tr('login.langFr')}
-          >
-            <Text style={[styles.langChipText, lang === 'fr' && styles.langChipTextActive]}>
-              FR
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.langChip, lang === 'en' && styles.langChipActive]}
-            onPress={() => onChangeLang?.('en')}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityState={{ selected: lang === 'en' }}
-            accessibilityLabel={tr('login.langEn')}
-          >
-            <Text style={[styles.langChipText, lang === 'en' && styles.langChipTextActive]}>
-              EN
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      <View style={styles.lockBody}>
-        <View style={styles.lockMark}>
-          <Ionicons
-            name={loginError ? 'lock-closed' : 'radio'}
-            size={28}
-            color={loginError ? '#f87171' : '#38bdf8'}
-          />
-        </View>
-        <Text style={styles.lockBrand}>
-          Commander<Text style={styles.lockBrandPro}> PRO</Text>
-        </Text>
-        <Text style={styles.lockTitle}>{tr('login.title')}</Text>
-        <Text style={styles.lockHint}>{tr('login.subtitle')}</Text>
-
-        <View style={styles.inputContainer}>
-          <TextInput
-            style={styles.passwordInput}
-            placeholder={tr('login.username')}
-            {...darkInputProps}
-            value={usernameInput}
-            onChangeText={setUsernameInput}
-            autoCapitalize="none"
-            editable={!isLoggingIn}
-            returnKeyType="next"
-            textContentType="username"
-            autoComplete="username"
-            importantForAutofill="yes"
-          />
-        </View>
-
-        <View style={styles.inputContainer}>
-          <TextInput
-            style={styles.passwordInput}
-            placeholder={tr('login.password')}
-            {...darkInputProps}
-            secureTextEntry
-            value={passwordInput}
-            onChangeText={setPasswordInput}
-            onSubmitEditing={handleLogin}
-            autoCapitalize="none"
-            editable={!isLoggingIn}
-            returnKeyType="go"
-            textContentType="password"
-            autoComplete="password"
-            importantForAutofill="yes"
-            enablesReturnKeyAutomatically
-          />
-        </View>
-
-        {loginError ? (
-          <View style={styles.loginErrorRow}>
-            <Ionicons name="alert-circle" size={16} color="#f87171" />
-            <Text style={styles.errorText}>{loginErrorMsg || tr('login.error')}</Text>
-          </View>
-        ) : null}
-
-        <TouchableOpacity
-          style={[styles.loginBtn, isLoggingIn && styles.loginBtnDisabled]}
-          onPress={handleLogin}
-          disabled={isLoggingIn}
-          activeOpacity={0.85}
-          accessibilityRole="button"
-          accessibilityState={{ busy: !!isLoggingIn }}
+      <KeyboardAvoidingView style={styles.flex} behavior={IS_IOS ? 'padding' : undefined}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={[
+            styles.lockScroll,
+            { paddingTop: insets.top + 12, paddingBottom: Math.max(insets.bottom, 16) + 16 },
+          ]}
         >
-          {isLoggingIn ? (
-            <ActivityIndicator color="#000000" />
-          ) : (
-            <>
-              <Text style={styles.loginBtnText}>{tr('login.button')}</Text>
-              <Ionicons name="arrow-forward" size={18} color="#000000" style={{ marginLeft: 8 }} />
-            </>
-          )}
-        </TouchableOpacity>
+          <View style={styles.langToggleWrap}>
+            <View style={styles.langToggleRow}>
+              <TouchableOpacity
+                style={[styles.langChip, lang === 'fr' && styles.langChipActive]}
+                onPress={() => onChangeLang?.('fr')}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityState={{ selected: lang === 'fr' }}
+                accessibilityLabel={tr('login.langFr')}
+              >
+                <Text style={[styles.langChipText, lang === 'fr' && styles.langChipTextActive]}>
+                  FR
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.langChip, lang === 'en' && styles.langChipActive]}
+                onPress={() => onChangeLang?.('en')}
+                activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityState={{ selected: lang === 'en' }}
+                accessibilityLabel={tr('login.langEn')}
+              >
+                <Text style={[styles.langChipText, lang === 'en' && styles.langChipTextActive]}>
+                  EN
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
 
-        {showBiometric ? (
-          <TouchableOpacity style={styles.bioBtn} onPress={onBiometric} activeOpacity={0.8}>
-            <Ionicons name="finger-print" size={22} color="#38bdf8" />
-            <Text style={styles.bioBtnText}>{tr('login.bio')}</Text>
-          </TouchableOpacity>
-        ) : null}
-      </View>
+          <View style={styles.lockBody}>
+            <View style={styles.lockMark}>
+              <Ionicons
+                name={loginError ? 'lock-closed' : 'radio'}
+                size={28}
+                color={loginError ? '#f87171' : '#38bdf8'}
+              />
+            </View>
+            <Text style={styles.lockBrand}>
+              Commander<Text style={styles.lockBrandPro}> PRO</Text>
+            </Text>
+            <Text style={styles.lockTitle}>{tr('login.title')}</Text>
+            <Text style={styles.lockHint}>{tr('login.subtitle')}</Text>
+
+            <View style={styles.inputContainer}>
+              <TextInput
+                style={styles.passwordInput}
+                placeholder={tr('login.username')}
+                {...darkInputProps}
+                value={usernameInput}
+                onChangeText={setUsernameInput}
+                autoCapitalize="none"
+                editable={!isLoggingIn}
+                returnKeyType="next"
+                submitBehavior="submit"
+                onSubmitEditing={() => passwordRef.current?.focus()}
+                accessibilityLabel={tr('login.username')}
+                textContentType="username"
+                autoComplete="username"
+                importantForAutofill="yes"
+              />
+            </View>
+
+            <View style={styles.inputContainer}>
+              <TextInput
+                style={styles.passwordInput}
+                placeholder={tr('login.password')}
+                {...darkInputProps}
+                ref={passwordRef}
+                secureTextEntry={!passwordVisible}
+                clearButtonMode="never"
+                accessibilityLabel={tr('login.password')}
+                value={passwordInput}
+                onChangeText={setPasswordInput}
+                onSubmitEditing={handleLogin}
+                autoCapitalize="none"
+                editable={!isLoggingIn}
+                returnKeyType="go"
+                textContentType="password"
+                autoComplete="password"
+                importantForAutofill="yes"
+                enablesReturnKeyAutomatically
+              />
+              <Pressable
+                onPress={() => setPasswordVisible((value) => !value)}
+                style={styles.passwordToggle}
+                accessibilityRole="button"
+                accessibilityLabel={tr(passwordVisible ? 'login.hidePassword' : 'login.showPassword')}
+              >
+                <Ionicons name={passwordVisible ? 'eye-off-outline' : 'eye-outline'} size={21} color="#a9bed3" />
+              </Pressable>
+            </View>
+
+            {loginError ? (
+              <View style={styles.loginErrorRow}>
+                <Ionicons name="alert-circle" size={16} color="#f87171" />
+                <Text style={styles.errorText}>{loginErrorMsg || tr('login.error')}</Text>
+              </View>
+            ) : null}
+
+            <TouchableOpacity
+              style={[styles.loginBtn, isLoggingIn && styles.loginBtnDisabled]}
+              onPress={handleLogin}
+              disabled={isLoggingIn}
+              activeOpacity={0.85}
+              accessibilityRole="button"
+              accessibilityState={{ busy: !!isLoggingIn }}
+            >
+              {isLoggingIn ? (
+                <ActivityIndicator color="#000000" />
+              ) : (
+                <>
+                  <Text style={styles.loginBtnText}>{tr('login.button')}</Text>
+                  <Ionicons name="arrow-forward" size={18} color="#000000" style={{ marginLeft: 8 }} />
+                </>
+              )}
+            </TouchableOpacity>
+
+            {showBiometric ? (
+              <TouchableOpacity style={styles.bioBtn} onPress={onBiometric} activeOpacity={0.8}>
+                <Ionicons name="finger-print" size={22} color="#38bdf8" />
+                <Text style={styles.bioBtnText}>{tr('login.bio')}</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </LinearGradient>
   );
 };
@@ -1704,203 +1728,6 @@ const isBotProcess = (item) => {
     BOT_NAME_RE.test(id)
   );
 };
-
-/**
- * In-app Icecast player — Android + iOS (expo-av).
- * Always playable via public CF URL fallback; listeners from /api/streams.
- */
-const RadioPlayerBar = React.memo(
-  ({
-    stationsMap,
-    stationId,
-    playing,
-    loading,
-    isOwner,
-    allowedStations,
-    onSelectStation,
-    onTogglePlay,
-    t,
-  }) => {
-    const tr = typeof t === 'function' ? t : (k) => k;
-    const list =
-      Array.isArray(allowedStations) && allowedStations.length
-        ? allowedStations
-        : STATION_IDS;
-    const info = (stationsMap && stationsMap[stationId]) || {};
-    const listeners =
-      typeof info.listeners === 'number' ? info.listeners : null;
-    // Prefer live track title; fall back to station/stream name
-    const nowPlaying = String(info.title || '').trim();
-    const stationName = String(info.server_name || '').trim();
-    const title = nowPlaying || stationName;
-    // Always have a public URL (API or fallback mount) — never block Play
-    const streamUrl = resolveStationStreamUrl(stationId, stationsMap);
-    const sourceOnline = info.online === true;
-    const color = ROLE_COLORS[stationId] || '#22d3ee';
-    const statusLine = playing
-      ? tr('radio.playing')
-      : sourceOnline
-        ? tr('radio.live')
-        : streamUrl
-          ? tr('radio.ready')
-          : tr('radio.offline');
-
-    return (
-      <View
-        style={styles.radioPlayer}
-        // Promote this panel to a GPU compositor layer (Android) — smoother
-        // title/listener updates without re-rasterizing the whole Radios tab.
-        renderToHardwareTextureAndroid
-        shouldRasterizeIOS
-      >
-        <View style={styles.radioPlayerHead}>
-          <View style={styles.radioPlayerTitleRow}>
-            <Ionicons name="radio" size={16} color={color} />
-            <Text style={styles.radioPlayerTitle}>{tr('radio.listen')}</Text>
-            {playing ? (
-              <View style={styles.radioLiveDotWrap}>
-                <View style={styles.radioLiveDot} />
-                <Text style={styles.radioLiveDotText}>LIVE</Text>
-              </View>
-            ) : null}
-          </View>
-          <View style={styles.radioListenersPill}>
-            <Ionicons name="headset" size={13} color="#a5b4fc" />
-            <Text style={styles.radioListenersText}>
-              {listeners == null ? '—' : listeners} {tr('radio.listeners')}
-            </Text>
-          </View>
-        </View>
-
-        {isOwner || list.length > 1 ? (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.radioStationChips}
-            keyboardShouldPersistTaps="handled"
-          >
-            {list.map((st) => {
-              const stInfo = (stationsMap && stationsMap[st]) || {};
-              const n =
-                typeof stInfo.listeners === 'number' ? stInfo.listeners : null;
-              const active = st === stationId;
-              const stColor = ROLE_COLORS[st] || '#22d3ee';
-              return (
-                <TouchableOpacity
-                  key={st}
-                  onPress={() => onSelectStation?.(st)}
-                  style={[
-                    styles.radioStationChip,
-                    active && {
-                      backgroundColor: `${stColor}33`,
-                      borderColor: stColor,
-                    },
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                >
-                  <Text
-                    style={[
-                      styles.radioStationChipText,
-                      active && { color: stColor },
-                    ]}
-                  >
-                    {String(st).replace('RADIO', 'R')}
-                  </Text>
-                  {n != null ? (
-                    <Text style={styles.radioStationChipMeta}>{n}</Text>
-                  ) : null}
-                </TouchableOpacity>
-              );
-            })}
-          </ScrollView>
-        ) : null}
-
-        <View style={styles.radioPlayerBody}>
-          <TouchableOpacity
-            style={[
-              styles.radioPlayBtn,
-              {
-                width: MIN_TOUCH,
-                height: MIN_TOUCH,
-                borderRadius: MIN_TOUCH / 2,
-                backgroundColor: playing
-                  ? '#ef4444'
-                  : loading
-                    ? '#64748b'
-                    : color,
-              },
-            ]}
-            onPress={() => onTogglePlay?.()}
-            disabled={!!loading}
-            accessibilityRole="button"
-            accessibilityState={{ busy: !!loading, selected: !!playing }}
-            accessibilityLabel={
-              playing ? tr('radio.stop') : tr('radio.play')
-            }
-            hitSlop={HIT_SLOP_MD}
-          >
-            {loading ? (
-              <ActivityIndicator color="#fff" size="small" />
-            ) : (
-              <Ionicons
-                name={playing ? 'stop' : 'play'}
-                size={22}
-                color="#fff"
-                style={!playing ? { marginLeft: 2 } : undefined}
-              />
-            )}
-          </TouchableOpacity>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={styles.radioNowStation} numberOfLines={1}>
-              {stationId?.replace('RADIO', 'Radio ') || '—'}
-              {` · ${statusLine}`}
-              {listeners != null ? ` · 🎧 ${listeners}` : ''}
-            </Text>
-            <Text style={styles.radioNowPlayingLabel} numberOfLines={1}>
-              {tr('radio.nowPlaying')}
-            </Text>
-            <Text
-              style={[
-                styles.radioNowTitle,
-                !title && styles.radioNowTitleMuted,
-              ]}
-              numberOfLines={3}
-              ellipsizeMode="tail"
-            >
-              {title ||
-                (playing
-                  ? tr('radio.streaming')
-                  : sourceOnline
-                    ? tr('radio.live')
-                    : tr('radio.tapPlay'))}
-            </Text>
-          </View>
-        </View>
-      </View>
-    );
-  },
-  (a, b) => {
-    // Avoid full map compare — only care about current station meta + controls
-    if (a.stationId !== b.stationId) return false;
-    if (a.playing !== b.playing || a.loading !== b.loading) return false;
-    if (a.isOwner !== b.isOwner || a.t !== b.t) return false;
-    if (a.onSelectStation !== b.onSelectStation || a.onTogglePlay !== b.onTogglePlay)
-      return false;
-    const sa = (a.stationsMap && a.stationsMap[a.stationId]) || {};
-    const sb = (b.stationsMap && b.stationsMap[b.stationId]) || {};
-    if (sa.title !== sb.title) return false;
-    if (sa.server_name !== sb.server_name) return false;
-    if (sa.listeners !== sb.listeners) return false;
-    if (sa.online !== sb.online) return false;
-    // allowedStations length / ids (owner vs radio)
-    const la = a.allowedStations || [];
-    const lb = b.allowedStations || [];
-    if (la.length !== lb.length) return false;
-    for (let i = 0; i < la.length; i += 1) if (la[i] !== lb[i]) return false;
-    return true;
-  }
-);
 
 /** Action buttons are OUTSIDE the card press target so taps never open terminal by mistake. */
 const ProcessCard = React.memo(
@@ -1954,10 +1781,10 @@ const ProcessCard = React.memo(
 
     // Solid card bg (no LinearGradient per row) — major win when list re-renders
     const stUi = isRunning
-      ? { color: '#34d399', label: 'status.online', bg: '#022c22', border: '#065f46' }
+      ? { color: '#34d399', label: 'status.online', bg: '#112530', border: '#234c4b' }
       : isError
-        ? { color: '#fb923c', label: 'status.error', bg: '#1c1917', border: '#7c2d12' }
-        : { color: '#f87171', label: 'status.offline', bg: '#09090b', border: '#27272a' };
+        ? { color: '#fb923c', label: 'status.error', bg: '#261f26', border: '#533c38' }
+        : { color: '#f87171', label: 'status.offline', bg: '#141f2e', border: '#2d3b4c' };
     const statusColor = stUi.color;
     const statusLabel = tr(stUi.label);
     const cardBg = stUi.bg;
@@ -2294,47 +2121,6 @@ const UserRow = React.memo(
     a.item?.room_minutes === b.item?.room_minutes
 );
 
-const BottomNavItem = React.memo(
-  ({ active, icon, iconActive, color, label, badge, onPress }) => (
-    <Pressable
-      style={({ pressed }) => [
-        styles.bottomNavItem,
-        active && { backgroundColor: `${color}1f` },
-        pressed && { opacity: 0.72 },
-      ]}
-      onPress={onPress}
-      android_ripple={{ color: 'rgba(255,255,255,0.08)', borderless: true }}
-      accessibilityRole="tab"
-      accessibilityState={{ selected: !!active }}
-      accessibilityLabel={label}
-    >
-      {active ? <View style={[styles.bottomNavPip, { backgroundColor: color }]} /> : null}
-      <View>
-        <Ionicons
-          name={active ? iconActive || icon : icon}
-          size={22}
-          color={active ? color : '#64748b'}
-        />
-        {badge > 0 ? (
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>{badge > 99 ? '99+' : String(badge)}</Text>
-          </View>
-        ) : null}
-      </View>
-      <Text
-        style={[
-          styles.bottomNavLabel,
-          active && { color },
-          active && color === '#38bdf8' && styles.bottomNavLabelActive,
-        ]}
-        numberOfLines={1}
-      >
-        {label}
-      </Text>
-    </Pressable>
-  )
-);
-
 const OwnerActionBtn = React.memo(({ icon, label, color, bg, onPress, disabled }) => (
   <TouchableOpacity
     style={[styles.ownerBarBtn, { backgroundColor: bg }, disabled && { opacity: 0.5 }]}
@@ -2511,7 +2297,8 @@ function AppInner() {
   const listenWantRef = useRef(false); // user wants audio on (reconnects if drop)
   const playGenRef = useRef(0); // ignore stale async play/stop races
   const streamsMapRef = useRef({});
-  const streamsInflightRef = useRef(false);
+  const streamsInflightRef = useRef(null);
+  const [streamsRefreshing, setStreamsRefreshing] = useState(false);
   const audioModeReadyRef = useRef(false);
   const reconnectTimerRef = useRef(null);
   /** Cap auto-reconnect so a dead mount cannot spin forever */
@@ -2606,7 +2393,6 @@ function AppInner() {
   const processesLenRef = useRef(0);
   /** Consecutive empty /status bodies (only wipe after confirmed empties) */
   const emptyStatusStreakRef = useRef(0);
-  const streamsFpRef = useRef('');
   const statsFpRef = useRef('');
   // Adaptive budgets — calm when quiet, snappy when data moves
   const statusBudgetRef = useRef(
@@ -3228,7 +3014,10 @@ function AppInner() {
     setListenPlaying(false);
     setListenLoading(false);
     setStreamsMap({});
+    setStreamsRefreshing(false);
     streamsMapRef.current = {};
+    streamsInflightRef.current?.controller.abort();
+    streamsInflightRef.current = null;
     stopBackgroundNotifyFetch().catch(() => {});
     // Don't await heavy cache wipe on the logout path (was freezing UI on large DBs)
     cacheClearAll().catch(() => {});
@@ -7266,7 +7055,6 @@ function AppInner() {
           // Unstick any hung inflight so resume always gets a live snapshot
           statusInflightRef.current = false;
           notifyInflightRef.current = false;
-          streamsInflightRef.current = false;
           fetchStatus(false);
           fetchNotifications({ silent: true, force: true });
           const tokenAtResume = authTokenRef.current;
@@ -7348,10 +7136,15 @@ function AppInner() {
     return STATION_IDS;
   }, [isOwner, isMasterLogin, userRole]);
 
-  // Keep streams map in a ref so play() always sees latest without re-bind races
+  const effectiveListenStation = listenAllowedStations.includes(listenStation)
+    ? listenStation
+    : listenAllowedStations[0];
+
   useEffect(() => {
-    streamsMapRef.current = streamsMap || {};
-  }, [streamsMap]);
+    if (listenAllowedStations.includes(listenStationRef.current)) return;
+    listenStationRef.current = listenAllowedStations[0];
+    setListenStation(listenAllowedStations[0]);
+  }, [listenAllowedStations]);
 
   useEffect(() => {
     listenPlayingRef.current = listenPlaying;
@@ -7610,7 +7403,8 @@ function AppInner() {
       if (listenAllowedStations.length && !listenAllowedStations.includes(st)) {
         return;
       }
-      const wasPlaying = listenPlayingRef.current || !!soundRef.current;
+      if (listenStationRef.current === st) return;
+      const wasPlaying = listenWantRef.current || !!soundRef.current;
       listenStationRef.current = st;
       setListenStation(st);
       if (wasPlaying) {
@@ -7620,94 +7414,89 @@ function AppInner() {
     [listenAllowedStations, playRadioStream]
   );
 
-  const fetchStreams = useCallback(
-    async ({ silent = true } = {}) => {
-      const token = authTokenRef.current;
-      if (!token) return false;
-      if (streamsInflightRef.current) return false;
-      streamsInflightRef.current = true;
+  const fetchStreams = useCallback(() => {
+    const token = authTokenRef.current;
+    if (!token || !canListen) return Promise.resolve(false);
+    if (streamsInflightRef.current) return streamsInflightRef.current.promise;
+
+    const controller = new AbortController();
+    const request = { controller, promise: null };
+    const current = () => mountedRef.current && authTokenRef.current === token && !controller.signal.aborted;
+    streamsInflightRef.current = request;
+    request.promise = (async () => {
+      let sample = {};
+      let canProbe = true;
       try {
-        // Memory-only paint (no await AsyncStorage on every poll — was a major jank source)
-        if (!streamsMapRef.current || !Object.keys(streamsMapRef.current).length) {
-          try {
-            const peek = cachePeek('streams', '');
-            if (cacheUsable(peek) && peek.data?.stations && mountedRef.current) {
-              setStreamsMap(peek.data.stations);
-              streamsMapRef.current = peek.data.stations;
-            }
-          } catch {
-            /* ignore */
-          }
-        }
         const data = await apiFetch('/streams', {
           token,
-          timeoutMs: 9000,
+          signal: controller.signal,
+          timeoutMs: 6500,
         });
-        if (!mountedRef.current) return false;
-        const map =
-          data?.stations && typeof data.stations === 'object'
-            ? data.stations
-            : {};
-        // Skip React setState when nothing visible changed
-        const prev = streamsMapRef.current || {};
-        let changed = false;
-        const keys = Object.keys(map);
-        const prevKeys = Object.keys(prev);
-        if (keys.length !== prevKeys.length) changed = true;
-        else {
-          for (let i = 0; i < keys.length; i += 1) {
-            const k = keys[i];
-            const a = map[k] || {};
-            const b = prev[k] || {};
-            if (
-              a.title !== b.title ||
-              a.listeners !== b.listeners ||
-              a.online !== b.online ||
-              a.stream_url !== b.stream_url ||
-              a.server_name !== b.server_name
-            ) {
-              changed = true;
-              break;
-            }
-          }
-        }
-        streamsMapRef.current = map;
-        const fp = fingerprintStreams(map, listenStationRef.current);
-        const streamsChanged = fp !== streamsFpRef.current || changed;
-        if (streamsChanged) streamsFpRef.current = fp;
-        if (changed) setStreamsMap(map);
-        if (changed) {
-          cacheSet('streams', '', { stations: map, as_of: data?.as_of }).catch(
-            () => {}
-          );
-        }
-        // Keep listen station valid for this role
-        const role = userRoleRef.current || '';
-        if (role && role !== 'OWNER' && STATION_IDS.includes(role)) {
-          if (listenStationRef.current !== role) {
-            listenStationRef.current = role;
-            setListenStation(role);
-          }
-        }
-        streamsInflightRef._lastChanged = streamsChanged;
+        sample = normalizeStreamSnapshot(data, listenAllowedStations, normalizeStationId);
       } catch (error) {
-        if (error?.code === 'UNAUTHORIZED') handleAuthFailure('api');
-        else if (!silent) {
-          /* soft fail — player can still use fallback URLs */
+        if (error?.code === 'UNAUTHORIZED' && current()) {
+          handleAuthFailure('api');
+          canProbe = false;
         }
-        streamsInflightRef._lastChanged = false;
-      } finally {
-        streamsInflightRef.current = false;
       }
-      return !!streamsInflightRef._lastChanged;
-    },
-    [handleLogout]
-  );
+      if (!current()) return false;
+
+      let fallback = null;
+      const station = listenStationRef.current;
+      const selectedSample = sample[station];
+      if (
+        canProbe &&
+        API_ORIGIN === PUBLIC_ORIGIN &&
+        listenAllowedStations.includes(station) &&
+        !(selectedSample?.listenerFresh && selectedSample.listeners > 0)
+      ) {
+        // The public stream can report its own active connections when the API has
+        // no usable count. Use the fixed production mount without API credentials.
+        const timeout = setTimeout(() => controller.abort(), 2500);
+        try {
+          const url = `${STREAM_PUBLIC_BASE_FALLBACK}${STATION_STREAM_MOUNT[station]}`;
+          const count = await fetchMountListenerCount(url, controller.signal);
+          if (count != null) fallback = { station, count };
+        } catch {
+          // An older radio server may not expose the count header.
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+
+      if (!mountedRef.current || authTokenRef.current !== token || streamsInflightRef.current !== request) {
+        return false;
+      }
+      const prev = streamsMapRef.current;
+      const playingStation = listenPlayingRef.current ? listenStationRef.current : null;
+      const next = mergeStreamSnapshot(prev, sample, listenAllowedStations, fallback, playingStation);
+      if (prev === next) return false;
+      streamsMapRef.current = next;
+      setStreamsMap(next);
+      return true;
+    })().finally(() => {
+      if (streamsInflightRef.current === request) streamsInflightRef.current = null;
+    });
+
+    return request.promise;
+  }, [canListen, handleAuthFailure, listenAllowedStations]);
+
+  const refreshStreamPanel = useCallback(async () => {
+    const token = authTokenRef.current;
+    setStreamsRefreshing(true);
+    streamsBudgetRef.current.boost();
+    try {
+      await fetchStreams();
+    } finally {
+      if (mountedRef.current && authTokenRef.current === token) setStreamsRefreshing(false);
+    }
+  }, [fetchStreams]);
 
   // Unload audio on logout / unmount
   useEffect(() => {
     return () => {
       clearReconnectTimer();
+      streamsInflightRef.current?.controller.abort();
       listenWantRef.current = false;
       playGenRef.current += 1;
       const snd = soundRef.current;
@@ -7790,34 +7579,37 @@ function AppInner() {
     );
   }, [isUnlocked, onRadiosTab]);
 
-  // —— Smart streams (now playing + listeners): fast while listening, calms when title stable
+  const watchStreams = isUnlocked && canListen && (onRadiosTab || listenPlaying || listenLoading);
   useEffect(() => {
-    if (!isUnlocked) return undefined;
-    streamsBudgetRef.current.boost();
-    return startSmartLoop(
-      async () => {
-        const changed = await fetchStreams({ silent: true });
-        return changed === true;
-      },
-      {
-        budget: streamsBudgetRef.current,
-        enabled: () => !!authTokenRef.current && mountedRef.current,
-        getAppState: () => appStateRef.current,
-        immediate: true,
-      }
-    );
-  }, [isUnlocked, fetchStreams]);
+    if (!watchStreams) return undefined;
+    const budget = streamsBudgetRef.current;
+    budget.setRange(POLL_STREAMS_FAST_MS, onRadiosTab ? POLL_STREAMS_IDLE_MS : POLL_STREAMS_MAX_MS);
+    budget.boost();
 
-  useEffect(() => {
-    if (!isUnlocked) return;
-    const minMs = listenPlaying
-      ? POLL_STREAMS_FAST_MS
-      : onRadiosTab
-        ? POLL_STREAMS_IDLE_MS
-        : 20000;
-    const maxMs = listenPlaying ? 12000 : POLL_STREAMS_MAX_MS;
-    streamsBudgetRef.current.setRange?.(minMs, maxMs);
-  }, [isUnlocked, onRadiosTab, listenPlaying]);
+    // Refresh promptly after a station switch or foreground return, even if
+    // the existing poll was backed off or sampled a different station.
+    let active = true;
+    const refresh = async () => {
+      const pending = streamsInflightRef.current?.promise;
+      if (pending) await pending;
+      if (active && appStateRef.current === 'active') fetchStreams();
+    };
+    refresh();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refresh();
+    });
+    const stop = startSmartLoop(fetchStreams, {
+      budget,
+      enabled: () => !!authTokenRef.current && mountedRef.current,
+      getAppState: () => appStateRef.current,
+      immediate: false,
+    });
+    return () => {
+      active = false;
+      subscription.remove();
+      stop();
+    };
+  }, [watchStreams, onRadiosTab, effectiveListenStation, fetchStreams]);
 
   useEffect(() => {
     if (!isUnlocked || !isOwner) return undefined;
@@ -8360,7 +8152,7 @@ function AppInner() {
         onLongPress={onProcessLongPress}
         onEditRoom={(p) => openBotConfigEditor(p, 'room')}
         onEditApiKey={(p) => openBotConfigEditor(p, 'key')}
-        onListenStation={onListenFromCard}
+        onListenStation={canListen ? onListenFromCard : undefined}
         listenStationId={listenStation}
         listenPlaying={listenPlaying}
         t={t}
@@ -8380,6 +8172,7 @@ function AppInner() {
       onProcessLongPress,
       openBotConfigEditor,
       onListenFromCard,
+      canListen,
       listenStation,
       listenPlaying,
       t,
@@ -8543,11 +8336,10 @@ function AppInner() {
   useEffect(() => {
     if (!isUnlocked || !authTokenRef.current) return undefined;
     if (appStateRef.current !== 'active') return undefined;
-    // After a short idle on Radios, quietly warm stats + streams
+    // After a short idle on Radios, quietly warm stats
     const t = setTimeout(() => {
       if (!mountedRef.current || !authTokenRef.current) return;
       if (mainTab === 'radios') {
-        fetchStreams({ silent: true });
         if (canStatsTab) fetchStationStats({ silent: true });
       } else if (mainTab === 'stats' && canStatsTab) {
         fetchStatus(false);
@@ -8576,7 +8368,6 @@ function AppInner() {
     canStatsTab,
     canUsersTab,
     effectiveUsersStation,
-    fetchStreams,
     fetchStationStats,
     fetchStatus,
     fetchStationUsers,
@@ -8814,22 +8605,31 @@ function AppInner() {
   }
 
   const tabPadBottom = BOTTOM_NAV_HEIGHT + Math.max(insets.bottom, 8);
-  const safeMainTab = [
-    'radios',
-    'users',
-    'stats',
-    'chat',
-    'alerts',
-    'playlist',
-    'manage',
-    'security',
-    'securityV2',
-  ].includes(mainTab)
-    ? mainTab
-    : firstAllowedTab;
+  const entries = [
+    canRadiosTab && { id: 'radios', label: t('nav.radios'), title: t('tab.radios'), icon: 'radio-outline', activeIcon: 'radio' },
+    canUsersTab && { id: 'users', label: t('nav.users'), title: t('tab.users'), icon: 'people-outline', activeIcon: 'people' },
+    canChat && { id: 'chat', label: t('nav.chat'), title: t('tab.chat'), icon: 'chatbubbles-outline', activeIcon: 'chatbubbles', badge: chatUnreadTotal, load: fetchChatChannels },
+    canAlerts && { id: 'alerts', label: t('nav.alerts'), title: t('tab.alerts'), icon: 'notifications-outline', activeIcon: 'notifications', badge: notifyUnread, load: () => fetchNotifications({ silent: false }) },
+    canStatsTab && { id: 'stats', label: t('nav.stats'), title: t('tab.stats'), icon: 'stats-chart-outline', activeIcon: 'stats-chart', load: () => fetchStationStats({ silent: false }) },
+    canPlaylist && { id: 'playlist', label: t('nav.playlist'), title: t('tab.playlist'), icon: 'musical-notes-outline', activeIcon: 'musical-notes', load: () => fetchPlaylist({ silent: true }) },
+    canManageAppUsers && { id: 'manage', label: t('nav.manage'), title: t('tab.manage'), icon: 'people-circle-outline', load: () => {
+      fetchAppUsers({ silent: true });
+      if (canManageExtraCmds) fetchBmProcessIds();
+    } },
+    canSecurityTab && { id: 'security', label: t('nav.security'), icon: 'lock-closed-outline', load: () => fetchSecurity({ silent: false }) },
+    canSecurityV2Tab && { id: 'securityV2', label: t('nav.securityV2'), icon: 'finger-print-outline', load: () => fetchSecurityV2({ silent: false }) },
+  ].filter(Boolean).map((entry) => ({
+    ...entry,
+    onPress: () => {
+      switchMainTab(entry.id);
+      entry.load?.();
+    },
+  }));
+  const activeEntry = entries.find((entry) => entry.id === mainTab) || entries.find((entry) => entry.id === firstAllowedTab);
+  const safeMainTab = activeEntry?.id || firstAllowedTab;
 
   return (
-    <LinearGradient colors={['#000000', '#0a0a0a', '#111827']} style={styles.container}>
+    <LinearGradient colors={['#0d1725', '#0b1220', '#0a111c']} style={styles.container}>
       <SafeAreaView style={styles.flex} edges={['top', 'left', 'right']}>
         <StatusBar
           barStyle="light-content"
@@ -8837,96 +8637,58 @@ function AppInner() {
           translucent={IS_ANDROID}
         />
 
-        {/* Header */}
         <View style={styles.header}>
           <View style={styles.headerTextBlock}>
-            <Text style={styles.headerTitle} numberOfLines={1}>
-              {safeMainTab === 'chat'
-                ? t('tab.chat')
-                : safeMainTab === 'alerts'
-                  ? t('tab.alerts')
-                  : safeMainTab === 'users'
-                    ? t('tab.users')
-                    : safeMainTab === 'stats'
-                      ? t('tab.stats')
-                      : safeMainTab === 'playlist'
-                        ? t('tab.playlist')
-                        : safeMainTab === 'security'
-                          ? t('nav.security')
-                        : safeMainTab === 'securityV2'
-                          ? t('nav.securityV2')
-                        : safeMainTab === 'manage'
-                          ? t('tab.manage')
-                          : (
-                            <>
-                              Commander<Text style={{ color: '#f8fafc' }}> PRO</Text>
-                            </>
-                          )}
+            <Text style={styles.headerBrand}>Commander PRO</Text>
+            <Text style={styles.headerTitle} numberOfLines={1} accessibilityRole="header">
+              {activeEntry?.title || activeEntry?.label || t('tab.radios')}
             </Text>
             <View style={styles.headerBadgeRow}>
-              <View
-                style={[
-                  styles.connChip,
-                  { backgroundColor: connectionOk ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.16)' },
-                ]}
-              >
-                <View
-                  style={[
-                    styles.connDot,
-                    { backgroundColor: connectionOk ? '#10b981' : '#ef4444', marginRight: 0 },
-                  ]}
-                />
-                <Text
-                  style={[
-                    styles.connChipText,
-                    { color: connectionOk ? '#6ee7b7' : '#fca5a5' },
-                  ]}
-                >
-                  {connectionOk
-                    ? latencyMs != null
-                      ? `${latencyMs}ms`
-                      : t('header.online')
-                    : t('header.offline')}
+              <View style={[styles.connChip, !connectionOk && styles.connChipOffline]}>
+                <View style={[styles.connDot, { backgroundColor: connectionOk ? '#4ade80' : '#fca5a5', marginRight: 0 }]} />
+                <Text style={[styles.connChipText, !connectionOk && styles.connChipTextOffline]}>
+                  {connectionOk && latencyMs != null ? `${latencyMs} ms` :
+                    t(connectionOk ? 'header.online' : 'header.offline')}
                 </Text>
               </View>
               <Text style={styles.headerSubtitle} numberOfLines={1}>
-                {isOwner
-                  ? t('header.owner')
-                  : appUsername && appUsername !== userRole
-                    ? `${appUsername} · ${userRole}`
-                    : userRole}
+                {isOwner ? t('header.owner') : [appUsername, userRole !== appUsername && userRole].filter(Boolean).join(' · ')}
                 {appLevel && !isMasterLogin ? ` · ${appLevel}` : ''}
-                {safeMainTab === 'chat' ? ` · ${t('header.chat')}` : ''}
-                {safeMainTab === 'users' ? ` · ${effectiveUsersStation}` : ''}
-                {safeMainTab === 'stats' ? ` · ${effectiveStatsStation}` : ''}
-                {safeMainTab === 'playlist' ? ` · ${effectivePlaylistStation}` : ''}
-                {safeMainTab === 'manage' ? ` · ${t('nav.manage')}` : ''}
-                {safeMainTab === 'security' ? ` · ${t('nav.security')}` : ''}
               </Text>
             </View>
           </View>
           <View style={styles.globalActions}>
+            {canListen && listenPlaying && safeMainTab !== 'radios' ? (
+              <Pressable
+                style={styles.globalBtn}
+                onPress={() => switchMainTab('radios')}
+                accessibilityRole="button"
+                accessibilityLabel={t('radio.returnToPlayer')}
+              >
+                <Ionicons name="headset" size={20} color="#7dd3fc" />
+              </Pressable>
+            ) : null}
             {isOwner ? (
-              <TouchableOpacity
-                style={[styles.globalBtn, { backgroundColor: 'rgba(168, 85, 247, 0.25)' }]}
+              <Pressable
+                style={styles.globalBtn}
                 onPress={() => {
                   setCmdCenterVisible(true);
                   fetchAdmin();
                 }}
+                accessibilityRole="button"
                 accessibilityLabel={t('common.cmdCenter')}
-                hitSlop={6}
               >
-                <Ionicons name="construct" size={18} color="#c084fc" />
-              </TouchableOpacity>
+                <Ionicons name="construct-outline" size={20} color="#c4b5fd" />
+              </Pressable>
             ) : null}
-            <TouchableOpacity
-              style={[styles.globalBtn, { backgroundColor: 'rgba(148, 163, 184, 0.2)' }]}
+            <Pressable
+              style={styles.globalBtn}
               onPress={handleLogout}
+              accessibilityRole="button"
               accessibilityLabel={t('common.logout')}
-              hitSlop={6}
             >
-              <Ionicons name="log-out" size={18} color="#94a3b8" />
-            </TouchableOpacity>
+              <Ionicons name="log-out-outline" size={20} color="#bdcadd" />
+            </Pressable>
           </View>
         </View>
 
@@ -8934,17 +8696,20 @@ function AppInner() {
         {safeMainTab === 'radios' ? (
           <View style={styles.tabBody}>
             {/* Isolated from SectionList — stream title ticks must not re-render cards */}
-            <RadioPlayerBar
-              stationsMap={streamsMap}
-              stationId={listenStation}
-              playing={listenPlaying}
-              loading={listenLoading}
-              isOwner={isOwner || isMasterLogin}
-              allowedStations={listenAllowedStations}
-              onSelectStation={selectListenStation}
-              onTogglePlay={toggleRadioPlay}
-              t={t}
-            />
+            {canListen ? (
+              <RadioPanel
+                stationsMap={streamsMap}
+                stationId={effectiveListenStation}
+                stations={listenAllowedStations}
+                playing={listenPlaying}
+                loading={listenLoading}
+                refreshing={streamsRefreshing}
+                onSelectStation={selectListenStation}
+                onTogglePlay={toggleRadioPlay}
+                onRefresh={refreshStreamPanel}
+                t={t}
+              />
+            ) : null}
             <SectionList
               style={styles.tabList}
               sections={processSections}
@@ -8963,7 +8728,7 @@ function AppInner() {
                     statusBudgetRef.current?.boost?.();
                     streamsBudgetRef.current?.boost?.();
                     fetchStatus(true);
-                    fetchStreams({ silent: true });
+                    fetchStreams();
                     if (isOwner) fetchAdmin();
                   }}
                   {...refreshControlProps}
@@ -11836,124 +11601,8 @@ function AppInner() {
           </View>
         ) : null}
 
-        {/* Bottom navigation — hidden inside an open chat thread so the typing bar is free */}
         {!(safeMainTab === 'chat' && activeChat) ? (
-          <View style={[styles.bottomNav, { paddingBottom: Math.max(insets.bottom, 8) }]}>
-            {canRadiosTab ? (
-              <BottomNavItem
-                active={safeMainTab === 'radios'}
-                icon="radio-outline"
-                iconActive="radio"
-                color="#38bdf8"
-                label={t('nav.radios')}
-                onPress={() => switchMainTab('radios')}
-              />
-            ) : null}
-            {canUsersTab ? (
-              <BottomNavItem
-                active={safeMainTab === 'users'}
-                icon="people-outline"
-                iconActive="people"
-                color="#a78bfa"
-                label={t('nav.users')}
-                onPress={() => switchMainTab('users')}
-              />
-            ) : null}
-            {canStatsTab ? (
-              <BottomNavItem
-                active={safeMainTab === 'stats'}
-                icon="stats-chart-outline"
-                iconActive="stats-chart"
-                color="#22d3ee"
-                label={t('nav.stats')}
-                onPress={() => {
-                  switchMainTab('stats');
-                  fetchStationStats({ silent: false });
-                }}
-              />
-            ) : null}
-            {canChat ? (
-              <BottomNavItem
-                active={safeMainTab === 'chat'}
-                icon="chatbubbles-outline"
-                iconActive="chatbubbles"
-                color="#34d399"
-                label={t('nav.chat')}
-                badge={chatUnreadTotal}
-                onPress={() => {
-                  switchMainTab('chat');
-                  fetchChatChannels();
-                }}
-              />
-            ) : null}
-            {canAlerts ? (
-              <BottomNavItem
-                active={safeMainTab === 'alerts'}
-                icon="notifications-outline"
-                iconActive="notifications"
-                color="#f87171"
-                label={t('nav.alerts')}
-                badge={notifyUnread}
-                onPress={() => {
-                  switchMainTab('alerts');
-                  fetchNotifications({ silent: false });
-                }}
-              />
-            ) : null}
-            {canPlaylist ? (
-              <BottomNavItem
-                active={safeMainTab === 'playlist'}
-                icon="musical-notes-outline"
-                iconActive="musical-notes"
-                color="#f472b6"
-                label={t('nav.playlist')}
-                onPress={() => {
-                  switchMainTab('playlist');
-                  fetchPlaylist({ silent: true });
-                }}
-              />
-            ) : null}
-            {canManageAppUsers ? (
-              <BottomNavItem
-                active={safeMainTab === 'manage'}
-                icon="people-circle-outline"
-                iconActive="people-circle"
-                color="#fbbf24"
-                label={t('nav.manage')}
-                onPress={() => {
-                  switchMainTab('manage');
-                  fetchAppUsers({ silent: true });
-                  if (canManageExtraCmds) fetchBmProcessIds();
-                }}
-              />
-            ) : null}
-            {canSecurityTab ? (
-              <BottomNavItem
-                active={safeMainTab === 'security'}
-                icon="lock-closed-outline"
-                iconActive="lock-closed"
-                color="#f97316"
-                label={t('nav.security')}
-                onPress={() => {
-                  switchMainTab('security');
-                  fetchSecurity({ silent: false });
-                }}
-              />
-            ) : null}
-            {canSecurityV2Tab ? (
-              <BottomNavItem
-                active={safeMainTab === 'securityV2'}
-                icon="finger-print-outline"
-                iconActive="finger-print"
-                color="#fb7185"
-                label={t('nav.securityV2')}
-                onPress={() => {
-                  switchMainTab('securityV2');
-                  fetchSecurityV2({ silent: false });
-                }}
-              />
-            ) : null}
-          </View>
+          <AppNavigation entries={entries} activeId={safeMainTab} t={t} />
         ) : null}
 
         {/* ===== OWNER COMMAND CENTER ===== */}
@@ -13322,32 +12971,15 @@ const styles = StyleSheet.create({
     marginTop: 10,
     textAlign: 'center',
   },
-  lockScreen: {
-    flex: 1,
-    backgroundColor: '#000',
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-  },
+  lockScreen: { flex: 1, backgroundColor: '#0b1220' },
+  lockScroll: { flexGrow: 1, paddingHorizontal: 20 },
   lockBody: {
-    width: '100%',
+    flex: 1,
     alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 20,
   },
-  langToggleWrap: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    alignItems: 'center',
-    zIndex: 10,
-  },
-  langToggleLabel: {
-    color: '#64748b',
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-    marginBottom: 8,
-  },
+  langToggleWrap: { alignItems: 'flex-end' },
   langToggleRow: {
     flexDirection: 'row',
     gap: 10,
@@ -13389,15 +13021,15 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   lockBrand: {
-    color: '#38bdf8',
-    fontSize: 26,
+    color: '#e8f6ff',
+    fontSize: 34,
     fontWeight: '900',
     letterSpacing: -0.6,
     marginBottom: 6,
   },
-  lockBrandPro: { color: '#f8fafc' },
+  lockBrandPro: { color: '#7dd3fc' },
   lockTitle: { color: '#e2e8f0', fontSize: 20, fontWeight: '800', marginBottom: 6 },
-  lockHint: { color: '#64748b', fontSize: 13, marginBottom: 24, textAlign: 'center' },
+  lockHint: { color: '#abbcd0', fontSize: 13, marginBottom: 24, textAlign: 'center' },
   loginErrorRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -13405,9 +13037,11 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   inputContainer: {
-    width: '88%',
+    width: '100%',
     maxWidth: 360,
-    backgroundColor: '#111827',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#152337',
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#334155',
@@ -13415,13 +13049,14 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   passwordInput: {
-    height: 50,
+    flex: 1,
+    minHeight: 52,
     color: '#f8fafc',
     fontSize: 16,
-    fontFamily: mono,
     // Android: avoid odd underline / padding quirks
     paddingVertical: IS_ANDROID ? 8 : 0,
   },
+  passwordToggle: { width: MIN_TOUCH, height: MIN_TOUCH, alignItems: 'center', justifyContent: 'center' },
   errorText: { color: '#f87171', fontSize: 13, fontWeight: '700' },
   loginBtn: {
     flexDirection: 'row',
@@ -13449,11 +13084,12 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 16,
-    paddingTop: 6,
-    paddingBottom: 8,
+    paddingTop: 10,
+    paddingBottom: 12,
   },
   headerTextBlock: { flex: 1, marginRight: 10, minWidth: 0 },
-  headerTitle: { color: '#38bdf8', fontSize: 22, fontWeight: '900', letterSpacing: -0.5 },
+  headerBrand: { color: '#91a8bf', fontSize: 11, fontWeight: '700', marginBottom: 2, letterSpacing: 0.4 },
+  headerTitle: { color: '#f1f7ff', fontSize: 26, fontWeight: '800', letterSpacing: -0.65 },
   headerBadgeRow: { flexDirection: 'row', alignItems: 'center', marginTop: 4, gap: 8 },
   connDot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
   connChip: {
@@ -13462,33 +13098,24 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 999,
+    borderRadius: 8,
+    backgroundColor: '#17392f',
   },
-  connChipText: { fontSize: 10, fontWeight: '800', letterSpacing: 0.2 },
+  connChipOffline: { backgroundColor: '#3b242c' },
+  connChipText: { color: '#9be8bd', fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
+  connChipTextOffline: { color: '#ffc1c1' },
   headerSubtitle: { color: '#94a3b8', fontSize: 11, fontWeight: '600', flexShrink: 1 },
   globalActions: { flexDirection: 'row', gap: 8, flexShrink: 0 },
   globalBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
+    width: MIN_TOUCH,
+    height: MIN_TOUCH,
+    borderRadius: 13,
+    backgroundColor: '#182638',
+    borderWidth: 1,
+    borderColor: '#28394e',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  badge: {
-    position: 'absolute',
-    top: -4,
-    right: -4,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    backgroundColor: '#ef4444',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 3,
-    borderWidth: 1.5,
-    borderColor: '#000',
-  },
-  badgeText: { color: '#fff', fontSize: 9, fontWeight: '900' },
   headerLeftRow: { flexDirection: 'row', alignItems: 'center' },
 
   notifySheet: { height: '88%' },
@@ -13860,46 +13487,6 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginTop: 4,
   },
-  bottomNav: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: 0,
-    flexDirection: 'row',
-    backgroundColor: 'rgba(10,10,14,0.97)',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#27272a',
-    paddingTop: 6,
-    paddingHorizontal: 4,
-    ...Platform.select({
-      ios: {
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: -4 },
-        shadowOpacity: 0.35,
-        shadowRadius: 8,
-      },
-      android: { elevation: 12 },
-      default: {},
-    }),
-  },
-  bottomNavItem: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2,
-    paddingVertical: 6,
-    borderRadius: 12,
-  },
-  bottomNavLabel: { color: '#64748b', fontSize: 10, fontWeight: '700', letterSpacing: 0.2 },
-  bottomNavLabelActive: { color: '#38bdf8' },
-  bottomNavPip: {
-    position: 'absolute',
-    top: 2,
-    width: 14,
-    height: 3,
-    borderRadius: 2,
-  },
-
   chatTab: { flex: 1, minHeight: 0 },
   channelRow: {
     flexDirection: 'row',
@@ -14228,138 +13815,6 @@ const styles = StyleSheet.create({
   bannerOk: { backgroundColor: 'rgba(16,185,129,0.15)', borderColor: '#10b981' },
   bannerText: { color: '#e2e8f0', fontSize: 13, fontWeight: '600' },
 
-  radioPlayer: {
-    marginHorizontal: 0,
-    marginTop: 10,
-    marginBottom: 8,
-    padding: 12,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(34,211,238,0.28)',
-    backgroundColor: 'rgba(8, 47, 73, 0.55)',
-    gap: 10,
-  },
-  radioPlayerHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  radioPlayerTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  radioPlayerTitle: {
-    color: '#e2e8f0',
-    fontSize: 13,
-    fontWeight: '800',
-    letterSpacing: 0.2,
-  },
-  radioLiveDotWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginLeft: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 999,
-    backgroundColor: 'rgba(239,68,68,0.18)',
-    borderWidth: 1,
-    borderColor: 'rgba(248,113,113,0.45)',
-  },
-  radioLiveDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#f87171',
-  },
-  radioLiveDotText: {
-    color: '#fecaca',
-    fontSize: 9,
-    fontWeight: '900',
-    letterSpacing: 0.4,
-  },
-  radioListenersPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    backgroundColor: 'rgba(99,102,241,0.18)',
-    borderWidth: 1,
-    borderColor: 'rgba(165,180,252,0.35)',
-  },
-  radioListenersText: {
-    color: '#c7d2fe',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  radioStationChips: {
-    gap: 8,
-    paddingVertical: 2,
-    alignItems: 'center',
-  },
-  radioStationChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: '#334155',
-    backgroundColor: 'rgba(15,23,42,0.65)',
-  },
-  radioStationChipText: {
-    color: '#94a3b8',
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  radioStationChipMeta: {
-    color: '#64748b',
-    fontSize: 11,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  radioPlayerBody: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  radioPlayBtn: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  radioNowStation: {
-    color: '#94a3b8',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  radioNowPlayingLabel: {
-    color: '#67e8f9',
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.4,
-    textTransform: 'uppercase',
-    marginTop: 3,
-  },
-  radioNowTitle: {
-    color: '#f8fafc',
-    fontSize: 13,
-    fontWeight: '700',
-    marginTop: 2,
-    lineHeight: 18,
-    flexShrink: 1,
-  },
-  radioNowTitleMuted: {
-    color: '#94a3b8',
-    fontWeight: '600',
-  },
   dashboard: {
     flexDirection: 'row',
     gap: 8,
@@ -14368,20 +13823,19 @@ const styles = StyleSheet.create({
   dashCard: {
     flex: 1,
     minWidth: 0,
-    backgroundColor: 'rgba(255,255,255,0.03)',
-    paddingVertical: 10,
+    backgroundColor: '#142132',
+    paddingVertical: 11,
     paddingHorizontal: 2,
     borderRadius: 12,
     alignItems: 'center',
     borderBottomWidth: 3,
   },
-  dashNumber: { color: 'white', fontSize: 17, fontWeight: 'bold' },
+  dashNumber: { color: '#f4f8fd', fontSize: 19, fontWeight: '800', fontVariant: ['tabular-nums'] },
   dashLabel: {
     color: '#94a3b8',
-    fontSize: 8,
-    fontWeight: '800',
-    marginTop: 2,
-    letterSpacing: 0.4,
+    fontSize: 10,
+    fontWeight: '700',
+    marginTop: 3,
   },
 
   filterScroll: { marginBottom: 8, flexGrow: 0 },
@@ -14403,13 +13857,13 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255,255,255,0.05)',
     paddingHorizontal: 12,
     borderRadius: 12,
-    height: 42,
+    minHeight: MIN_TOUCH,
     marginBottom: 10,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.1)',
   },
   searchIcon: { marginRight: 8 },
-  searchInput: { flex: 1, color: 'white', fontSize: 15, height: '100%', padding: 0 },
+  searchInput: { flex: 1, color: 'white', fontSize: 15, minHeight: MIN_TOUCH - 2, padding: 0 },
 
   ownerBar: { marginBottom: 6, flexGrow: 0 },
   ownerBarContent: { gap: 8, paddingRight: 4, alignItems: 'center' },
@@ -14483,7 +13937,7 @@ const styles = StyleSheet.create({
   statusBadge: { flexDirection: 'row', alignItems: 'flex-start' },
   statusDot: { width: 8, height: 8, borderRadius: 4, marginRight: 6, marginTop: 3 },
   statusText: { fontSize: 11, fontFamily: mono, fontWeight: '700', flex: 1, flexShrink: 1 },
-  cardHint: { color: '#475569', fontSize: 10, marginTop: 6 },
+  cardHint: { color: '#9aacbf', fontSize: 10, marginTop: 6 },
   actionRow: { flexDirection: 'row', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 10 },
   iconButton: {
     // ≥44pt touch targets (Apple HIG) / comfortable Android targets
